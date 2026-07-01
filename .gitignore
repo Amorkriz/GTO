@@ -1,0 +1,13 @@
+# Python 虚拟环境
+.venv/
+__pycache__/
+*.pyc
+
+# 截图输出
+# screenshots/
+
+# 日志
+*.log
+
+# macOS
+.DS_Store
