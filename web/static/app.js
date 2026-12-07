@@ -1,0 +1,425 @@
+const $ = (id) => document.getElementById(id);
+const actionNames = {fold: "弃牌", check: "过牌", call: "跟注", bet: "下注", raise: "加注", all_in: "全下", unclear: "信息不足"};
+const streetNames = {preflop: "翻牌前", flop: "翻牌圈", turn: "转牌圈", river: "河牌圈", unknown: "街道未知"};
+const tabId = crypto.randomUUID();
+const history = [];
+let token = "";
+let ready = false;
+let source = null;
+let selection = 0;
+let choosing = false;
+let job = null;
+let latest = null;
+let mini = null;
+let shortcutActive = false;
+let events;
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function message(id, text = "") {
+  $(id).textContent = text;
+  $(id).hidden = !text;
+}
+
+function clock(time) {
+  return new Date(time).toLocaleTimeString("zh-CN", {hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit"});
+}
+
+async function refreshStatus() {
+  try {
+    const response = await fetch("/api/status", {cache: "no-store"});
+    if (!response.ok) throw new Error();
+    const status = await response.json();
+    token = status.token;
+    ready = status.ready;
+    $("service-text").textContent = ready ? "ChatGPT 已连接" : "Codex 需要登录";
+  } catch {
+    ready = false;
+    $("service-text").textContent = "本机服务离线";
+  }
+  $("service").className = "service " + (ready ? "ready" : "offline");
+}
+
+async function post(path, body, options = {}, retry = true) {
+  if (!token) await refreshStatus();
+  const response = await fetch("/api/" + path, {
+    method: "POST", headers: {"Content-Type": "application/json", "X-GTO-Session": token},
+    body: JSON.stringify(body), ...options,
+  });
+  if (response.status === 403 && retry) {
+    await refreshStatus();
+    return post(path, body, options, false);
+  }
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "请求失败，请重试。");
+  return data;
+}
+
+function shortcutHint() {
+  const hint = $("shortcut-hint");
+  const text = !source ? "选定牌桌后启用快捷键" : shortcutActive ? "Mac 全局快捷键，在牌桌窗口也能分析" : "当前页面快捷键；也可以点击分析按钮";
+  hint.title = text;
+  hint.setAttribute("aria-label", "快速分析，Option Shift A。" + text);
+  $("shortcut-scope").textContent = source ? (shortcutActive ? "全局快捷键" : "页内快捷键") : "快速分析";
+}
+
+async function armShortcut() {
+  const current = source;
+  try {
+    const reply = await post("shortcut", {tab: tabId, active: Boolean(current)});
+    if (source === current) shortcutActive = Boolean(reply.global);
+  } catch {
+    shortcutActive = false;
+  }
+  shortcutHint();
+}
+
+function connectEvents() {
+  events = new EventSource("/api/events?tab=" + encodeURIComponent(tabId));
+  events.onmessage = ({data}) => {
+    if (data === "analyze" && source) analyze();
+    if (data === "connected" && source) armShortcut();
+    if (data === "inactive") { shortcutActive = false; shortcutHint(); }
+  };
+  events.onerror = () => { shortcutActive = false; shortcutHint(); };
+}
+
+function stopSource() {
+  if (source?.stream) {
+    for (const track of source.stream.getTracks()) { track.onended = null; track.stop(); }
+  }
+  if (source?.url) URL.revokeObjectURL(source.url);
+  $("live").srcObject = null;
+  $("still").removeAttribute("src");
+}
+
+function sourceView() {
+  const live = source?.kind === "live";
+  $("empty-preview").hidden = Boolean(source);
+  $("live").hidden = !live;
+  $("still").hidden = source?.kind !== "image";
+  $("active-tools").hidden = !source;
+  $("image-types").hidden = Boolean(source);
+  $("media-caption").hidden = !source;
+  $("source-state").classList.toggle("live", Boolean(source));
+  $("source-state-text").textContent = live ? (source.track.muted ? "共享已暂停" : "实时画面") : source ? "已导入" : "未连接";
+  $("source-label").textContent = source?.name || "";
+  const w = live ? $("live").videoWidth : source?.image.naturalWidth;
+  const h = live ? $("live").videoHeight : source?.image.naturalHeight;
+  $("source-size").textContent = w && h ? w + " × " + h : "";
+  shortcutHint();
+}
+
+function installSource(next) {
+  cancelAnalysis();
+  stopSource();
+  source = next;
+  latest = null;
+  $("note").value = "";
+  message("source-error");
+  message("analysis-error");
+  if (source?.kind === "live") $("live").srcObject = source.stream;
+  if (source?.kind === "image") $("still").src = source.url;
+  sourceView();
+  renderAdvice();
+  armShortcut();
+}
+
+async function chooseTable() {
+  if (choosing) return false;
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    message("source-error", "此浏览器不支持选择窗口。请在 Mac 的 Chrome 中打开本页，或导入牌桌截图。");
+    return false;
+  }
+  choosing = true;
+  const revision = ++selection;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {width: {ideal: 3840}, height: {ideal: 2160}, frameRate: {ideal: 5, max: 12}},
+      audio: false, selfBrowserSurface: "exclude", surfaceSwitching: "include",
+    });
+    if (selection !== revision) { stream.getTracks().forEach((t) => t.stop()); return false; }
+    const track = stream.getVideoTracks()[0];
+    if (!track) throw new Error("没有找到共享画面。");
+    const kind = track.getSettings().displaySurface;
+    installSource({kind: "live", stream, track, name: ({browser: "网页标签页", window: "应用窗口", monitor: "显示器"})[kind] || "共享画面"});
+    track.onended = () => {
+      if (source?.track === track) {
+        ++selection; installSource(null);
+        message("source-error", "牌桌共享已结束。需要时可重新选择窗口。");
+      }
+    };
+    track.onmute = track.onunmute = sourceView;
+    await $("live").play();
+    sourceView();
+    return Boolean(source?.track === track);
+  } catch (err) {
+    if (stream && stream === source?.stream) installSource(null);
+    else stream?.getTracks().forEach((t) => t.stop());
+    message("source-error", err.name === "NotAllowedError"
+      ? "未取得共享画面。可以重新选择牌桌；若系统阻止共享，请检查浏览器的屏幕录制权限。"
+      : "无法打开共享画面。请在 Chrome 中选择一个标签页或窗口，或直接导入截图。");
+    return false;
+  } finally { choosing = false; }
+}
+
+async function importFile(file) {
+  if (!file) return;
+  const revision = ++selection;
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 32 * 1024 * 1024) {
+    message("source-error", "请选择小于 32 MB 的 PNG、JPG 或 WebP 图片。");
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  image.src = url;
+  try {
+    await image.decode();
+    if (revision !== selection) { URL.revokeObjectURL(url); return; }
+    installSource({kind: "image", url, image, name: file.name || "粘贴的截图"});
+  } catch {
+    URL.revokeObjectURL(url);
+    message("source-error", "图片无法打开，请重新选择截图。");
+  }
+}
+
+async function pasteImage() {
+  try {
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const type = item.types.find((t) => ["image/png", "image/jpeg", "image/webp"].includes(t));
+      if (type) { await importFile(await item.getType(type)); return; }
+    }
+    message("source-error", "剪贴板里没有图片。复制牌桌截图后按 ⌘V 粘贴。");
+  } catch {
+    message("source-error", "请在这个页面按 ⌘V 粘贴截图，或点「导入截图」。");
+  }
+}
+
+async function captureFrame(current) {
+  let bitmap;
+  let drawable;
+  if (current.kind === "image") drawable = current.image;
+  else {
+    if (current.track.readyState !== "live" || current.track.muted) throw new Error("牌桌共享已暂停，请恢复共享后再试。");
+    if (window.ImageCapture) {
+      const grab = new ImageCapture(current.track).grabFrame();
+      let timeout;
+      try {
+        bitmap = await Promise.race([grab, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("timeout")), 1200);
+        })]);
+      } catch { grab.then((lateFrame) => lateFrame.close()).catch(() => {}); }
+      finally { clearTimeout(timeout); }
+    }
+    drawable = bitmap || $("live");
+  }
+  try {
+    const w = drawable.videoWidth || drawable.naturalWidth || drawable.width;
+    const h = drawable.videoHeight || drawable.naturalHeight || drawable.height;
+    if (!w || !h) throw new Error("正在接收第一帧，请稍后再按分析。");
+    const scale = Math.min(1, 2560 / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d", {alpha: false});
+    ctx.drawImage(drawable, 0, 0, canvas.width, canvas.height);
+    const image = canvas.toDataURL("image/jpeg", .91);
+    const thumb = document.createElement("canvas");
+    const ratio = Math.min(1, 620 / Math.max(canvas.width, canvas.height));
+    thumb.width = Math.max(1, Math.round(canvas.width * ratio));
+    thumb.height = Math.max(1, Math.round(canvas.height * ratio));
+    thumb.getContext("2d").drawImage(canvas, 0, 0, thumb.width, thumb.height);
+    return {image, thumb: thumb.toDataURL("image/jpeg", .74)};
+  } finally { bitmap?.close(); }
+}
+
+function cancelAnalysis() {
+  if (!job) return;
+  const current = job;
+  job = null;
+  clearInterval(current.timer);
+  current.controller.abort();
+  if (current.sent) post("cancel", {id: current.id}, {keepalive: true}).catch(() => {});
+  renderAdvice();
+}
+
+async function analyze() {
+  if (job || choosing) return;
+  message("analysis-error");
+  if (!source && !(await chooseTable())) return;
+  if (job || !source) return;
+  const current = {id: crypto.randomUUID(), controller: new AbortController(), start: Date.now(), sent: false};
+  const currentSource = source;
+  const note = $("note").value.trim();
+  job = current;
+  latest = null;
+  current.timer = setInterval(renderAdvice, 500);
+  renderAdvice();
+  try {
+    if (!ready) await refreshStatus();
+    if (!ready) throw new Error("请在本机终端运行 codex login，登录后重试。");
+    if (current !== job) return;
+    const frame = await captureFrame(currentSource);
+    if (current !== job || source !== currentSource) return;
+    const captured = Date.now();
+    current.sent = true;
+    const data = await post("analyze", {id: current.id, image: frame.image, note}, {signal: current.controller.signal});
+    if (job !== current || source !== currentSource) return;
+    latest = {result: data.result, elapsed: data.elapsed, time: captured, thumb: frame.thumb, note};
+    history.unshift(latest);
+    history.splice(12);
+    if ($("note").value.trim() === note) $("note").value = "";
+    renderHistory();
+  } catch (err) {
+    if (job === current && err.name !== "AbortError") {
+      message("analysis-error", err instanceof TypeError ? "连接本机服务失败，请检查服务后重试。" : err.message);
+    }
+  } finally {
+    clearInterval(current.timer);
+    if (job === current) { job = null; renderAdvice(); }
+  }
+}
+
+function renderAdvice() {
+  const result = latest?.result;
+  const seconds = job ? Math.floor((Date.now() - job.start) / 1000) : 0;
+  const action = job ? "正在分析" : result ? actionNames[result.action] : "等待分析";
+  const reason = job ? "正在读取这一帧的牌面和可选行动…" : result?.reason || "截取牌桌后，这里会显示建议和理由。";
+  $("suggestion").classList.toggle("busy", Boolean(job));
+  $("suggestion-label").textContent = latest ? "本帧建议 · " + clock(latest.time) : "推荐行动";
+  $("action").textContent = action;
+  $("reason").textContent = reason;
+  $("amount").textContent = job ? seconds + "s" : result?.amount || "";
+  for (const [id, key] of [["hero", "hero"], ["board", "board"], ["pot", "pot"], ["to-call", "to_call"]]) {
+    $(id).textContent = result?.[key] || "—";
+  }
+  $("analyze-label").textContent = job ? "分析中 · " + seconds + " 秒" : "分析当前牌局";
+  $("analyze").disabled = Boolean(job);
+  $("cancel").hidden = !job;
+  updateMini();
+}
+
+function renderHistory() {
+  const body = $("history-body");
+  body.replaceChildren();
+  $("count").textContent = history.length;
+  $("clear").disabled = !history.length;
+  if (!history.length) {
+    const empty = element("div", undefined, "history-empty");
+    empty.append(element("span", undefined, "history-line"), element("span", "本次还没有分析记录"), element("span", undefined, "history-line"));
+    body.append(empty);
+    return;
+  }
+  for (const entry of history) {
+    const row = element("button", undefined, "history-item");
+    row.type = "button";
+    row.append(element("time", clock(entry.time)), element("span", streetNames[entry.result.street], "record-street"),
+      element("strong", actionNames[entry.result.action]), element("span", entry.result.reason, "record-brief"),
+      element("span", "›", "record-open"));
+    row.addEventListener("click", () => openRecord(entry));
+    body.append(row);
+  }
+}
+
+function openRecord(entry) {
+  const image = element("img");
+  image.src = entry.thumb; image.alt = "本次分析使用的牌桌截图";
+  const r = entry.result;
+  const title = actionNames[r.action] + (r.amount ? " · " + r.amount : "");
+  const parts = [image, element("h3", title), element("p", r.reason),
+    element("p", "手牌 " + (r.hero || "—") + "　公共牌 " + (r.board || "—")),
+    element("p", "底池 " + (r.pot || "—") + "　需跟注 " + (r.to_call || "—"))];
+  if (entry.note) parts.push(element("p", "补充信息 · " + entry.note));
+  $("record-content").replaceChildren(...parts);
+  $("record-title").textContent = streetNames[r.street] + " · " + clock(entry.time);
+  $("record-dialog").showModal();
+}
+
+function updateMini() {
+  if (!mini || mini.closed) return;
+  const doc = mini.document;
+  if (!doc.getElementById("mini-action")) return;
+  doc.getElementById("mini-time").textContent = latest ? clock(latest.time) : "";
+  doc.getElementById("mini-action").textContent = $("action").textContent + " " + $("amount").textContent;
+  doc.getElementById("mini-reason").textContent = $("analysis-error").textContent || $("reason").textContent;
+  doc.getElementById("mini-run").disabled = Boolean(job) || !source;
+  doc.getElementById("mini-run").textContent = $("analyze-label").textContent;
+}
+
+async function toggleMini() {
+  if (mini && !mini.closed) { mini.close(); return; }
+  try {
+    mini = await window.documentPictureInPicture.requestWindow({width: 315, height: 205});
+    const doc = mini.document;
+    doc.documentElement.lang = "zh-CN"; doc.title = "GTO Desk · 悬浮分析";
+    const styles = doc.createElement("link"); styles.rel = "stylesheet"; styles.href = new URL("/style.css", location.href).href;
+    doc.head.append(styles);
+    doc.body.className = "mini";
+    const header = element("div", undefined, "mini-title");
+    const time = element("span"); time.id = "mini-time";
+    header.append(element("strong", "♠  GTO Desk"), time);
+    const action = element("h1"); action.id = "mini-action";
+    const reason = element("p"); reason.id = "mini-reason";
+    const button = element("button", "分析当前牌局", "btn btn-lime"); button.id = "mini-run"; button.type = "button";
+    button.addEventListener("click", analyze);
+    doc.body.append(header, action, reason, button);
+    $("float").lastChild.textContent = "收起";
+    mini.addEventListener("pagehide", () => { mini = null; $("float").lastChild.textContent = "悬浮"; }, {once: true});
+    updateMini();
+  } catch { message("analysis-error", "此处无法打开悬浮窗，请在 Chrome 中打开工作台后重试。"); }
+}
+
+$("connect").addEventListener("click", chooseTable);
+$("replace").addEventListener("click", chooseTable);
+$("disconnect").addEventListener("click", () => { ++selection; installSource(null); });
+$("live").addEventListener("resize", sourceView);
+$("import").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", () => { importFile($("file").files[0]); $("file").value = ""; });
+$("paste").addEventListener("click", pasteImage);
+document.addEventListener("paste", (event) => {
+  const file = [...(event.clipboardData?.items || [])].find((item) => item.type.startsWith("image/"))?.getAsFile();
+  if (file) { event.preventDefault(); importFile(file); }
+});
+const stage = $("stage");
+for (const name of ["dragenter", "dragover"]) stage.addEventListener(name, (event) => {
+  event.preventDefault(); stage.classList.add("dragging");
+});
+stage.addEventListener("dragleave", (event) => { if (!stage.contains(event.relatedTarget)) stage.classList.remove("dragging"); });
+stage.addEventListener("drop", (event) => {
+  event.preventDefault(); stage.classList.remove("dragging"); importFile(event.dataTransfer.files[0]);
+});
+$("analyze").addEventListener("click", analyze);
+$("cancel").addEventListener("click", cancelAnalysis);
+$("clear").addEventListener("click", () => { history.length = 0; renderHistory(); });
+$("close-dialog").addEventListener("click", () => $("record-dialog").close());
+$("record-dialog").addEventListener("close", () => $("record-content").replaceChildren());
+$("float").hidden = !("documentPictureInPicture" in window);
+$("float").addEventListener("click", toggleMini);
+document.addEventListener("keydown", (event) => {
+  if (event.repeat || !source || event.code !== "KeyA" || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  if (!shortcutActive) analyze();
+});
+function updateNav() {
+  for (const link of document.querySelectorAll(".nav-link")) {
+    const active = link.hash === (location.hash === "#history" ? "#history" : "#workspace");
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "location"); else link.removeAttribute("aria-current");
+  }
+}
+window.addEventListener("hashchange", updateNav);
+window.addEventListener("focus", refreshStatus);
+window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
+window.addEventListener("pagehide", () => {
+  cancelAnalysis(); stopSource(); mini?.close(); events?.close();
+  if (source && token) post("shortcut", {tab: tabId, active: false}, {keepalive: true}).catch(() => {});
+});
+updateNav();
+refreshStatus().then(connectEvents);

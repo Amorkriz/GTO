@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18231f">
+  <title>GTO Desk · 牌局分析台</title>
+  <link rel="icon" href="/favicon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="#workspace" aria-label="GTO Desk 工作台">
+        <span class="brand-mark" aria-hidden="true">♠</span><span class="wordmark">GTO <i>Desk</i></span>
+      </a>
+      <nav class="nav" aria-label="工作区">
+        <a href="#workspace" class="nav-link active" aria-current="location">工作台</a>
+        <a href="#history" class="nav-link">分析记录</a>
+      </nav>
+      <div id="service" class="service" role="status"><span class="dot"></span><span id="service-text">正在连接 ChatGPT</span></div>
+    </div>
+  </header>
+  <main id="workspace" class="page">
+    <div class="page-heading">
+      <div>
+        <h1>牌局分析台<span class="heading-suit" aria-hidden="true">♠</span></h1>
+        <p class="intro">选定牌桌，轮到你时一键截取画面并获取行动建议。</p>
+      </div>
+      <div id="shortcut-hint" class="hotkey-help" title="连接牌桌后可使用此快捷键">
+        <span class="key-icon" aria-hidden="true">⌨</span><span id="shortcut-scope">快速分析</span>
+        <span class="keys"><kbd>⌥</kbd><kbd>⇧</kbd><kbd>A</kbd></span>
+      </div>
+    </div>
+
+    <div class="workspace-grid">
+      <section class="panel capture-panel" aria-labelledby="preview-title">
+        <div class="panel-heading">
+          <div class="section-title"><span class="icon monitor" aria-hidden="true"></span><h2 id="preview-title">牌桌预览</h2></div>
+          <span class="state-tag" id="source-state"><span class="dot"></span><span id="source-state-text">未连接</span></span>
+        </div>
+        <div id="stage" class="stage">
+          <div class="empty-preview" id="empty-preview">
+            <div class="hero-content">
+              <span class="hero-frame icon focus" aria-hidden="true"></span>
+              <h3>连接你的牌桌</h3>
+              <p>支持 WPK 网页标签页和 iPhone 镜像窗口</p>
+              <button id="connect" class="btn btn-lime" type="button"><span class="icon monitor" aria-hidden="true"></span>选择牌桌</button>
+            </div>
+          </div>
+          <video id="live" autoplay playsinline muted hidden aria-label="实时牌桌预览"></video>
+          <img id="still" alt="已导入的牌局截图" hidden>
+          <div class="media-caption" id="media-caption" hidden><span id="source-label"></span><span id="source-size"></span></div>
+        </div>
+        <div class="source-tools">
+          <div class="tool-group">
+            <button id="import" type="button" class="plain-btn"><span class="icon picture" aria-hidden="true"></span>导入截图</button>
+            <span class="separator" aria-hidden="true"></span>
+            <button id="paste" type="button" class="plain-btn"><span class="icon clipboard" aria-hidden="true"></span>粘贴</button>
+            <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+          </div>
+          <span id="image-types" class="formats">PNG / JPG / WEBP</span>
+          <div id="active-tools" class="tool-group" hidden>
+            <button id="replace" class="text-btn" type="button">更换牌桌</button>
+            <button id="disconnect" class="text-btn" type="button">移除</button>
+          </div>
+        </div>
+        <p id="source-error" class="inline-error" role="alert" hidden></p>
+      </section>
+
+      <section class="panel advice-panel" aria-labelledby="advice-title">
+        <div class="panel-heading">
+          <div class="section-title"><span class="spark" aria-hidden="true">✦</span><h2 id="advice-title">ChatGPT 分析</h2></div>
+          <button id="float" class="float-btn" type="button" hidden title="在牌桌上方显示建议"><span class="icon popout" aria-hidden="true"></span>悬浮</button>
+        </div>
+        <div class="advice-body">
+          <div id="suggestion" class="suggestion" aria-live="polite">
+            <span class="suggestion-label"><span class="tiny-line"></span><span id="suggestion-label">推荐行动</span></span>
+            <div class="action-line"><strong id="action">等待分析</strong><span id="amount"></span></div>
+            <p id="reason">截取牌桌后，这里会显示建议和理由。</p>
+          </div>
+          <dl class="facts">
+            <div><dt>手牌</dt><dd id="hero">—</dd></div>
+            <div><dt>公共牌</dt><dd id="board">—</dd></div>
+            <div><dt>底池</dt><dd id="pot">—</dd></div>
+            <div><dt>需跟注</dt><dd id="to-call">—</dd></div>
+          </dl>
+          <details class="notes">
+            <summary><span class="note-plus" aria-hidden="true"></span>补充牌局信息<span class="optional">可选</span></summary>
+            <textarea id="note" maxlength="400" rows="2" aria-label="补充牌局信息" placeholder="例如：我是大盲，有效筹码 80 BB"></textarea>
+          </details>
+          <div class="analyze-row">
+            <button id="analyze" type="button" class="btn btn-dark"><span class="spark" aria-hidden="true">✦</span><span id="analyze-label">分析当前牌局</span></button>
+            <button id="cancel" class="cancel-btn" type="button" hidden>取消</button>
+          </div>
+          <p id="analysis-error" class="inline-error" role="alert" hidden></p>
+        </div>
+      </section>
+    </div>
+
+    <section class="panel history-panel" id="history" aria-labelledby="history-title">
+      <div class="panel-heading">
+        <div class="section-title"><span class="icon clock" aria-hidden="true"></span><h2 id="history-title">本次分析记录</h2><span id="count" class="count">0</span></div>
+        <button type="button" id="clear" class="text-btn" disabled>清空记录</button>
+      </div>
+      <div id="history-body">
+        <div class="history-empty"><span class="history-line"></span><span>本次还没有分析记录</span><span class="history-line"></span></div>
+      </div>
+    </section>
+    <div class="session-note"><span class="icon shield" aria-hidden="true"></span>手动分析时才会将当前一帧发送给 ChatGPT。记录仅保留在本次页面中。</div>
+  </main>
+  <dialog id="record-dialog">
+    <div class="panel-heading"><h2 id="record-title">牌局记录</h2><button type="button" id="close-dialog" class="plain-btn">关闭</button></div>
+    <div id="record-content"></div>
+  </dialog>
+</body>
+</html>

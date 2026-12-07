@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "action": { "type": "string", "enum": ["fold", "check", "call", "bet", "raise", "all_in", "unclear"] },
+    "amount": { "type": "string" },
+    "street": { "type": "string", "enum": ["preflop", "flop", "turn", "river", "unknown"] },
+    "hero": { "type": "string" },
+    "board": { "type": "string" },
+    "pot": { "type": "string" },
+    "to_call": { "type": "string" },
+    "reason": { "type": "string" }
+  },
+  "required": ["action", "amount", "street", "hero", "board", "pot", "to_call", "reason"]
+}
