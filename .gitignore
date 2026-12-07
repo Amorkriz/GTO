@@ -4,7 +4,7 @@ __pycache__/
 *.pyc
 
 # 截图输出
-# screenshots/
+/screenshots/
 
 # 日志
 *.log
