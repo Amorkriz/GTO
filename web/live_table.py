@@ -3,7 +3,9 @@ import base64
 from copy import copy
 import importlib
 import io
+import logging
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import time
@@ -71,6 +73,7 @@ class LiveRun:
         self.lock, self.ingest_lock = threading.RLock(), threading.Lock()
         self.stop, self.work = threading.Event(), threading.Event()
         self.auto, self.decision = auto, None
+        self.in_flight = None
         self.frames = self.duplicates = self.recognized = self.sequence = 0
         self.last_time = self.preview_time = 0
         self.last_good = time.monotonic()
@@ -94,13 +97,19 @@ class LiveRun:
         self.work.set()
         with self.lock:
             self.clear_decision()
+            self.cancel_in_flight()
             if self.hand:
                 self.store.finish(self.hand["id"], "停止采集")
 
     def clear_decision(self):
-        if self.decision and self.decision["phase"] in ("queued", "thinking"):
+        if self.decision and self.decision["phase"] == "queued":
             self.analyzer.cancel(self.decision["id"])
         self.decision = None
+
+    def cancel_in_flight(self):
+        if self.in_flight is not None:
+            self.analyzer.cancel(self.in_flight["id"])
+            self.in_flight = None
 
     def mark_gap(self, message):
         with self.lock:
@@ -350,10 +359,13 @@ class LiveRun:
         edge = self.turn.check(state, key)
         if not edge and self.decision:
             return
+        if not edge and self.in_flight and self.in_flight["context"] == key:
+            self.decision = self.in_flight
+            return
         snapshot = dict(reading)
         inactive = self.folded | {p.seat for p in state.players if p.action in ("fold","allin")}
         snapshot["text"] += "\n" + self.store.context(self.hand["id"], street, inactive)
-        self.decision = {"id": str(uuid4()), "context": key, "reading": snapshot, "time": time.time(),
+        self.decision = {"id": str(uuid4()), "context": key, "number":self.hand["number"], "reading": snapshot, "time": time.time(),
                          "phase":"ready", "note":"", "result":None, "model_seconds":None, "error":""}
         if self.auto and edge:
             self.queue_advice("")
@@ -367,6 +379,8 @@ class LiveRun:
                 d["id"] = str(uuid4())
             elif d["phase"] != "ready":
                 return True
+            if self.in_flight is not None and self.in_flight is not d:
+                self.cancel_in_flight()
             d.update(phase="queued", note=note, error="")
             self.work.set()
             return True
@@ -384,6 +398,7 @@ class LiveRun:
                         continue
                     self.analyzer.readings[d["id"]] = (time.monotonic(), d["reading"])
                 d["phase"] = "thinking"
+                self.in_flight = d
                 request = d["id"]
             try:
                 response = self.analyzer.analyze(request, None, d["note"])
@@ -391,14 +406,27 @@ class LiveRun:
             except Exception as exc:
                 result = {"phase":"error","error":str(exc) or "分析失败"}
             with self.lock:
-                if self.decision is d and d["id"] == request:
+                if self.in_flight is not d or d["id"] != request:
+                    continue
+                self.in_flight = None
+                if self.decision is d:
                     d.update(result)
+                # A response that finishes after the buttons disappear belongs to that
+                # original hand. Only a newer request or a stopped session cancels it.
+                if result["phase"] == "done":
+                    try:
+                        self.store.save_advice(d["context"][0], request, d["time"], result["result"])
+                    except sqlite3.Error:
+                        logging.exception("Could not archive the completed recommendation")
 
     def status(self, include_preview=False):
         with self.lock:
+            finishing = self.in_flight if self.in_flight is not self.decision else None
             return {"run": self.id, "source":self.source, "owner":self.owner, "auto":self.auto,
                     "frames":self.frames, "duplicates":self.duplicates, "recognized":self.recognized,
                     "last_time":self.last_time, "size":self.size, "error":self.error, "gap":self.gap,
                     "preview":self.preview if include_preview else None,
                     "hand":self.store.history(self.hand["id"]) if self.hand else None,
+                    "review_pending":({"number":finishing["number"], "time":finishing["time"],
+                                       "street":finishing["reading"]["street"]} if finishing else None),
                     "decision":{k:v for k,v in self.decision.items() if k != "context"} if self.decision else None}

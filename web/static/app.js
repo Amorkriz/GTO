@@ -1,7 +1,6 @@
-import {createTracking} from "./tracking.js";
+import {actionNames, adviceContext, createTracking} from "./tracking.js";
 
 const $ = (id) => document.getElementById(id);
-const actionNames = {fold: "弃牌", check: "过牌", call: "跟注", bet: "下注", raise: "加注", all_in: "全下", unclear: "信息不足"};
 const streetNames = {preflop: "翻牌前", flop: "翻牌圈", turn: "转牌圈", river: "河牌圈", unknown: "街道未知"};
 const tabId = crypto.randomUUID();
 const history = [];
@@ -377,6 +376,14 @@ function renderAdvice() {
     : job ? "分析中 · " + seconds + " 秒" : "分析当前牌局";
   $("analyze").disabled = Boolean(job) || Boolean(live && (!turn || busy || turn.result));
   $("cancel").hidden = !job;
+  const imageError = $("analysis-error").textContent;
+  const hasImageAdvice = latest?.modelSeconds != null;
+  tracking.showSnapshot(source?.kind === "image" ? {
+    mode:job ? "pending" : imageError ? "error" : hasImageAdvice && result?.action !== "unclear" ? "current" : "waiting",
+    status:"导入截图", action:imageError && !job ? "分析失败" : action, amount:job ? "" : result?.amount,
+    reason:imageError || (job || latest ? reason : ""), context:latest ? adviceContext(null,latest.reading,latest.time/1000) : "",
+    button:!job && !hasImageAdvice ? "分析截图" : "",
+  } : null);
   updateMini();
 }
 
@@ -452,7 +459,7 @@ async function toggleMini() {
   } catch { message("analysis-error", "此处无法打开悬浮窗，请在 Chrome 中打开工作台后重试。"); }
 }
 
-const tracking = createTracking({post, owner:tabId, getToken:() => token, source:() => source,
+const tracking = createTracking({post, owner:tabId, getToken:() => token, source:() => source, analyzeImage:analyze,
   fallbackFrame:async item => (await captureFrame(item, new AbortController().signal)).image,
   onState(state) {
     liveState = state;

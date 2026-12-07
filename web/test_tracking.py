@@ -1,6 +1,8 @@
 """Regression tests for ownership, repeated frames and decision opportunities."""
 from pathlib import Path
+from queue import Queue
 import tempfile
+import threading
 import unittest
 
 from PIL import Image, ImageDraw
@@ -82,8 +84,83 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(record["streets"]["flop"], "2♣ 3♦ 6♥")
         self.assertIn("20→30", self.store.context(first["id"], "turn"))
 
+    def test_completed_advice_is_kept_with_its_original_hand(self):
+        first, second = hand("capture", 1), hand("capture", 2)
+        for item in (first, second):
+            self.store.save(item, {}, [])
+        check = {"action":"check", "amount":"", "reason":"可免费过牌。", "street":"river"}
+        call = {"action":"call", "amount":"10", "reason":"跟注十。", "street":"river"}
+        self.store.save_advice(first["id"], "first-turn", 10, check)
+        self.store.save_advice(first["id"], "second-turn", 15, call)
+        self.store.save_advice(first["id"], "first-turn", 20, check)
+        self.assertIsNone(self.store.history(second["id"])["last_advice"])
+        self.store.save_advice(second["id"], "other-hand", 30, check)
+        reopened = ProfileStore(self.path)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.history(first["id"])["last_advice"]["result"], call)
+        self.assertEqual(reopened.last_advice()["hand"], second["id"])
+
 
 class AcquisitionTests(unittest.TestCase):
+    def test_late_advice_is_review_only_and_a_new_request_takes_priority(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ProfileStore(Path(directory)/"desk.db")
+            self.addCleanup(store.db.close)
+            analyzer = Analyzer()
+            try:
+                run = LiveRun("web", "test", analyzer, store, None, False)
+            except OcrUnavailable as exc:
+                self.skipTest(str(exc))
+            started, archived = Queue(), Queue()
+            gates = {name:threading.Event() for name in ("late", "superseded", "latest")}
+            response = {"action":"check", "amount":"", "reason":"测试", "street":"river"}
+            def answer(request, data, note):
+                started.put(request)
+                if not gates[request].wait(4):
+                    raise TimeoutError(request)
+                return {"result":response, "model_seconds":1}
+            def record(*args):
+                ProfileStore.save_advice(store, *args)
+                archived.put(args[1])
+            analyzer.analyze = answer
+            store.save_advice = record
+            worker = threading.Thread(target=run.model_loop, daemon=True)
+            worker.start()
+            def submit(key, number):
+                h = hand(run.id, number)
+                store.save(h, {}, [])
+                with run.lock:
+                    run.hand = h
+                    run.decision = {"id":key, "context":(h["id"],), "number":number, "time":number,
+                                    "phase":"ready", "reading":{"street":"river"}}
+                    run.queue_advice("")
+            try:
+                submit("late", 1)
+                self.assertEqual(started.get(timeout=2), "late")
+                with run.lock:
+                    run.clear_decision()
+                self.assertEqual(run.status()["review_pending"]["number"], 1)
+                gates["late"].set()
+                self.assertEqual(archived.get(timeout=2), "late")
+                self.assertIsNone(run.status()["decision"])
+                submit("superseded", 2)
+                self.assertEqual(started.get(timeout=2), "superseded")
+                with run.lock:
+                    run.clear_decision()
+                submit("latest", 3)
+                self.assertIn("superseded", analyzer.cancelled_ids)
+                gates["superseded"].set()
+                self.assertEqual(started.get(timeout=2), "latest")
+                gates["latest"].set()
+                self.assertEqual(archived.get(timeout=2), "latest")
+                self.assertIsNone(store.last_advice(f"{run.id}/2"))
+                self.assertEqual(run.status()["decision"]["result"], response)
+            finally:
+                for gate in gates.values():
+                    gate.set()
+                run.close()
+                worker.join(2)
+
     def test_small_amount_changes_survive_perceptual_dedup(self):
         tracker = FrameFilter([])
         image = Image.new("RGB",(318,701),"#222222")

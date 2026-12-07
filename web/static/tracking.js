@@ -1,6 +1,45 @@
 const byId = id => document.getElementById(id);
 const streets = {preflop:"翻牌前", flop:"翻牌", turn:"转牌", river:"河牌"};
 const moves = {fold:"弃牌", check:"过牌", call:"跟注", bet:"下注", raise:"加注", allin:"全下"};
+export const actionNames = {...moves, all_in:"全下", unclear:"信息不足"};
+
+export function adviceContext(number, reading, time) {
+  const date = time && new Date(time*1000);
+  const stamp = date && date.toLocaleTimeString("zh-CN", {hour12:false});
+  const dated = date && date.toDateString() !== new Date().toDateString()
+    ? date.toLocaleDateString("zh-CN")+" "+stamp : stamp;
+  return [number && "第 "+number+" 手", streets[reading?.street],
+    reading?.hero && "手牌 "+reading.hero, reading?.board && "公共牌 "+reading.board, dated].filter(Boolean).join(" · ");
+}
+
+export function trackingAdviceView(state, last, offline = false) {
+  const hand = state?.hand;
+  const turn = !offline && !state?.gap && state?.decision;
+  if (turn) {
+    const context = adviceContext(hand?.number, turn.reading, turn.time);
+    if (turn.phase === "done" && turn.result) {
+      const r = turn.result;
+      return {mode:r.action === "unclear" ? "waiting" : "current", status:"本次行动", action:actionNames[r.action],
+        amount:r.amount, reason:r.reason, context};
+    }
+    if (turn.phase === "error") return {mode:"error", status:"本次行动", action:"分析失败", reason:turn.error, context, button:"重试分析"};
+    if (turn.phase === "ready") return {mode:"pending", status:"本次行动", action:"轮到你行动", context, button:"请求本次建议"};
+    return {mode:"pending", status:"本次行动", action:"AI 正在分析…", context};
+  }
+  const finishing = !offline && state?.review_pending;
+  if (finishing && !last) return {mode:"pending", status:"上次行动 · 回看", action:"等待上一条分析返回",
+    context:adviceContext(finishing.number, finishing, finishing.time)};
+  if (last) {
+    const r = last.result;
+    return {mode:"past", status:"上次建议 · 回看", action:actionNames[r.action], amount:r.amount, reason:r.reason,
+      context:adviceContext(last.number, r, last.time)};
+  }
+  if (offline) return {mode:"waiting", status:"正在重连", action:"等待连接工作台"};
+  if (!state) return {mode:"waiting", status:"未采集", action:"等待连接牌桌"};
+  if (state.gap) return {mode:"waiting", status:"采集间断", action:"等待清晰牌桌"};
+  if (!state.auto) return {mode:"waiting", status:"自动分析已关闭", action:"等待轮到你", reason:"轮到你时，可在这里请求建议。"};
+  return {mode:"waiting", status:"自动分析已开启", action:"等待轮到你", reason:"识别到行动按钮后，建议会自动显示在这里。"};
+}
 
 function textNode(tag, text) {
   const node = document.createElement(tag);
@@ -27,8 +66,10 @@ function options(select, choices, placeholder) {
   if (choices.some(([id]) => id === previous)) select.value = previous;
 }
 
-export function createTracking({post, owner, getToken, source, fallbackFrame, onState}) {
+export function createTracking({post, owner, getToken, source, fallbackFrame, analyzeImage, onState}) {
   let current = null;
+  let lastAdvice = null;
+  let snapshotView = null;
   let webWorker = null, clone = null, generation = 0, statusVersion = 0, serial = Promise.resolve();
   let catalogRefresh = 0, lastHand = null, displayedHand = null, bindTarget = null, lastProfile = null, localError = "";
 
@@ -108,11 +149,20 @@ export function createTracking({post, owner, getToken, source, fallbackFrame, on
   function renderHand(hand) {
     displayedHand = hand;
     byId("seat-binding").hidden = !hand;
-    const signature = JSON.stringify(hand);
+    const selected = byId("hand-picker").value;
+    const signature = selected+" "+JSON.stringify(hand);
     if (lastHand === signature) return;
     lastHand = signature;
     const list = byId("hand-timeline");
     list.replaceChildren();
+    const saved = selected && hand?.id === selected && hand.last_advice;
+    const review = byId("hand-last-advice");
+    review.hidden = !saved;
+    if (saved) {
+      const r = saved.result;
+      review.textContent = "本手最近的 AI 建议 · "+adviceContext(saved.number,r,saved.time)+"　"+
+        [actionNames[r.action], r.amount, r.reason].filter(Boolean).join("　");
+    }
     byId("hand-amounts").hidden = !hand?.samples?.length;
     const amounts = byId("amount-history");
     amounts.replaceChildren();
@@ -199,11 +249,28 @@ export function createTracking({post, owner, getToken, source, fallbackFrame, on
     if (byId("opponent-picker").value === account) renderProfile(players.profile);
     options(byId("hand-picker"), hands.hands.map(h => [h.id,
       new Date(h.started*1000).toLocaleTimeString("zh-CN",{hour12:false})+" · 第 "+h.number+" 手 · "+h.hero]), "当前手牌");
-    if (id && byId("hand-picker").value === id) renderHand(hands.hand);
+    if (byId("hand-picker").value === id) renderHand(id ? hands.hand : current?.hand || null);
+  }
+  function renderTrackingAdvice(offline = false) {
+    const view = snapshotView || trackingAdviceView(current, lastAdvice, offline);
+    byId("tracking-advice").dataset.mode = view.mode;
+    for (const [id, text] of [["tracking-advice-status",view.status], ["tracking-action",view.action],
+        ["tracking-amount",view.amount], ["tracking-reason",view.reason], ["tracking-decision-context",view.context],
+        ["tracking-request",view.button]]) {
+      const node = byId(id);
+      if (node.textContent !== (text || "")) node.textContent = text || "";
+      node.hidden = !text;
+    }
   }
   function apply(state) {
     statusVersion++;
     current = state.run ? state : null;
+    if ("last_advice" in state) lastAdvice = state.last_advice;
+    const turn = current?.decision;
+    if (turn?.phase === "done" && turn.result && current.hand && (!lastAdvice || turn.time >= lastAdvice.time)) {
+      lastAdvice = {id:turn.id, number:current.hand.number, result:turn.result, time:turn.time};
+    }
+    renderTrackingAdvice();
     const item = source();
     byId("tracking-state").textContent = current ? (state.gap ? "等待清晰画面" : "持续采集中") : "未采集";
     byId("tracking-state").classList.toggle("live", Boolean(current && !current.gap));
@@ -216,15 +283,24 @@ export function createTracking({post, owner, getToken, source, fallbackFrame, on
     onState(current);
   }
   async function poll() {
+    const version = statusVersion;
+    let received = false;
     try {
-      const version = statusVersion;
       const state = await post("live/status", {preview:!document.hidden});
+      received = true;
       if (version === statusVersion) apply(state);
       if (Date.now()-catalogRefresh >= 3500) {
         catalogRefresh = Date.now();
         await catalog();
       }
-    } catch (err) { info("tracking-error",err.message); }
+    } catch (err) {
+      if (!received && version === statusVersion) {
+        byId("tracking-state").textContent = "正在重连";
+        byId("tracking-state").classList.remove("live");
+        renderTrackingAdvice(true);
+      }
+      info("tracking-error",err.message);
+    }
     setTimeout(poll, document.hidden ? 1700 : 700);
   }
 
@@ -237,7 +313,21 @@ export function createTracking({post, owner, getToken, source, fallbackFrame, on
     try { if (current) apply(await post("live/auto", {run:current.run,auto:byId("auto-advice").checked})); }
     catch (err) { info("tracking-error",err.message); }
   };
-  byId("opponent-picker").onchange = byId("hand-picker").onchange = () => catalog().catch(err => info("profile-error",err.message));
+  byId("opponent-picker").onchange = () => catalog().catch(err => info("profile-error",err.message));
+  byId("hand-picker").onchange = () => {
+    byId("hand-last-advice").hidden = true;
+    catalog().catch(err => info("tracking-error",err.message));
+  };
+  async function requestAdvice(note) {
+    const run = current?.run;
+    if (!run) return;
+    const state = await post("live/advice", {run, decision:current.decision?.id, note});
+    if (current?.run === run) apply(state);
+  }
+  byId("tracking-request").onclick = () => {
+    if (snapshotView) return analyzeImage();
+    return requestAdvice(byId("note").value.trim()).catch(err => info("tracking-error",err.message));
+  };
   for (let i = 1; i <= 8; i++) byId("binding-seat").add(new Option(i+"号", String(i)));
   byId("seat-binding").ontoggle = () => {
     bindTarget = byId("seat-binding").open ? displayedHand : null;
@@ -268,8 +358,12 @@ export function createTracking({post, owner, getToken, source, fallbackFrame, on
       info("profile-error","");
     } catch(err) { info("profile-error",err.message); }
   };
-  return {change, poll, get state() { return current; },
-    async advice(note) { if (current) apply(await post("live/advice", {run:current.run,note})); },
+  return {change, poll, advice:requestAdvice, get state() { return current; },
+    showSnapshot(view) {
+      if (!snapshotView && !view) return;
+      snapshotView = view;
+      renderTrackingAdvice();
+    },
     leave() {
       stopFrames();
       if (current?.source === "web" && current.owner === owner) post("live/stop",{run:current.run},{keepalive:true}).catch(()=>{});

@@ -111,6 +111,15 @@
     <section class="panel history-panel" id="tracking" aria-labelledby="tracking-title">
       <div class="panel-heading"><h2 id="tracking-title">牌局跟踪</h2><span class="state-tag" id="tracking-state">等待牌桌</span></div>
       <div class="tracking-body">
+        <section class="tracking-advice" id="tracking-advice" data-mode="waiting" aria-labelledby="tracking-advice-title">
+          <div class="tracking-advice-heading"><h3 id="tracking-advice-title">AI 行动建议</h3><span id="tracking-advice-status">等待牌桌</span></div>
+          <div role="status" aria-atomic="true">
+            <p class="tracking-action-line"><strong id="tracking-action">等待连接牌桌</strong><span id="tracking-amount" hidden></span></p>
+            <p id="tracking-reason" hidden></p>
+            <p id="tracking-decision-context" hidden></p>
+          </div>
+          <button type="button" id="tracking-request" class="float-btn" hidden>请求本次建议</button>
+        </section>
         <div class="tracking-controls">
           <button type="button" class="float-btn" id="tracking-toggle" disabled>开始采集</button>
           <label><input type="checkbox" id="auto-advice" checked> 轮到我时自动分析</label>
@@ -119,6 +128,7 @@
         <p id="tracking-error" class="inline-error" role="status" hidden></p>
         <label class="field-label">查看牌局 <select id="hand-picker"><option value="">当前手牌</option></select></label>
         <p id="hand-summary">连接 iPhone 镜像或共享牌桌标签页后开始采集。</p>
+        <p id="hand-last-advice" hidden></p>
         <div id="hand-timeline" class="street-timeline"></div>
         <details id="hand-amounts" hidden><summary>底池、投入和后手变化</summary><div id="amount-history"></div></details>
       </div>

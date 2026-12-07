@@ -407,7 +407,9 @@ class Handler(BaseHTTPRequestHandler):
                 next_run.start()
                 return next_run.status()
             if path == "/api/live/status":
-                return run.status(body.get("preview") is True) if run else {"run":None}
+                state = run.status(body.get("preview") is True) if run else {"run":None}
+                state["last_advice"] = server.profiles.last_advice()
+                return state
             if not run or key != run.id:
                 raise DeskError(409, "牌桌采集已停止或已更换。")
             if path == "/api/live/stop":
@@ -425,16 +427,22 @@ class Handler(BaseHTTPRequestHandler):
                 run.auto = body["auto"]
                 if run.auto:
                     run.queue_advice("")
-                elif run.decision and run.decision["phase"] in ("thinking","queued"):
-                    run.clear_decision()
+                else:
+                    if run.decision and run.decision["phase"] in ("thinking","queued"):
+                        run.clear_decision()
+                    run.cancel_in_flight()
             return run.status()
         if path == "/api/live/advice":
             note = body.get("note","")
             if not isinstance(note,str) or len(note) > 400:
                 raise DeskError(400, "补充信息请控制在 400 字以内。")
-            if not run.queue_advice(note):
-                raise DeskError(409, "等待确认轮到你行动，牌面与按钮需连续两帧清晰。")
-            return run.status()
+            with run.lock:
+                decision_id = body.get("decision")
+                if decision_id is not None and (not run.decision or run.decision["id"] != decision_id):
+                    raise DeskError(409, "行动时机已变化，请查看当前建议。")
+                if not run.queue_advice(note):
+                    raise DeskError(409, "等待确认轮到你行动，牌面与按钮需连续两帧清晰。")
+                return run.status()
         raise DeskError(404, "接口不存在。")
 
     def do_GET(self):

@@ -94,6 +94,11 @@ class ProfileStore:
             CREATE TABLE IF NOT EXISTS snapshots(
                 hand TEXT NOT NULL REFERENCES hands(id), frame INTEGER NOT NULL, street TEXT NOT NULL,
                 observed REAL NOT NULL, changes TEXT NOT NULL, PRIMARY KEY(hand,frame));
+            CREATE TABLE IF NOT EXISTS advice(
+                id TEXT PRIMARY KEY, hand TEXT NOT NULL REFERENCES hands(id), time REAL NOT NULL,
+                result TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS advice_by_hand ON advice(hand,time DESC);
+            CREATE INDEX IF NOT EXISTS advice_by_time ON advice(time DESC);
             CREATE INDEX IF NOT EXISTS seats_account ON seats(account,hand);
             CREATE INDEX IF NOT EXISTS hands_started ON hands(started);
         """)
@@ -141,6 +146,21 @@ class ProfileStore:
     def finish(self, hand_id, reason):
         with self.transaction() as db:
             db.execute("UPDATE hands SET ended=? WHERE id=? AND ended=''", (reason, hand_id))
+
+    def save_advice(self, hand_id, decision_id, when, result):
+        with self.transaction() as db:
+            db.execute("INSERT OR IGNORE INTO advice(id,hand,time,result) VALUES(?,?,?,?)",
+                       (decision_id, hand_id, when, json.dumps(result, ensure_ascii=False)))
+
+    def last_advice(self, hand_id=None):
+        query = """SELECT a.id, a.hand, h.number, a.time, a.result
+                   FROM advice a JOIN hands h ON h.id=a.hand"""
+        args = () if hand_id is None else (hand_id,)
+        if hand_id is not None:
+            query += " WHERE a.hand=?"
+        with self.lock:
+            row = self.db.execute(query + " ORDER BY a.time DESC, a.rowid DESC LIMIT 1", args).fetchone()
+        return {**dict(row), "result":json.loads(row["result"])} if row else None
 
     def bind(self, key, uid):
         uid = account_id(uid)
@@ -216,7 +236,8 @@ class ProfileStore:
             streets = dict(self.db.execute("SELECT street,board FROM streets WHERE hand=?", (hand_id,)))
             samples = [{"frame":r[0], "street":r[1], "time":r[2], **json.loads(r[3])}
                        for r in self.db.execute("SELECT frame,street,observed,changes FROM snapshots WHERE hand=? ORDER BY frame", (hand_id,))]
-            return {**dict(hand), "events":events, "streets":streets, "roster":self.roster(hand_id), "samples":samples}
+            return {**dict(hand), "events":events, "streets":streets, "roster":self.roster(hand_id),
+                    "samples":samples, "last_advice":self.last_advice(hand_id)}
 
     def recent(self):
         with self.lock:

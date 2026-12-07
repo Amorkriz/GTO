@@ -187,6 +187,23 @@ dialog::backdrop { background: #17271f80; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 .tracking-body { display: grid; gap: 14px; padding: 18px 22px 22px; color: var(--medium); font-size: .9rem; }
+.tracking-advice { border: 1px solid var(--hair); border-inline-start: 4px solid #8c9b8e; background: #f5f7f2; border-radius: 10px; padding: 13px 17px 14px; color: #35463b; overflow-wrap: anywhere; }
+.tracking-advice-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.tracking-advice-heading h3 { font-size: .92rem; font-weight: 680; }
+#tracking-advice-status, #tracking-decision-context { font-size: .8rem; font-variant-numeric: tabular-nums; }
+.tracking-action-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 6px 0 3px; }
+#tracking-action { font-size: clamp(1.4rem, 2.4vw, 2.15rem); line-height: 1.2; }
+#tracking-amount { font-size: 1.2rem; font-weight: 650; }
+#tracking-reason { font-size: .94rem; }
+#tracking-decision-context { margin-top: 7px; }
+.tracking-advice[data-mode="current"] { background: #193b2d; color: #f6faef; border-color: #193b2d; border-inline-start-color: var(--lime); }
+.tracking-advice[data-mode="current"] .tracking-action-line { color: var(--lime); }
+.tracking-advice[data-mode="pending"] { background: #eff5e7; border-inline-start-color: #668647; }
+.tracking-advice[data-mode="error"] { background: #fbf2e6; border-inline-start-color: #a46a29; }
+.tracking-advice[data-mode="past"] { background: #f2f4f1; color: #4e5b51; }
+.tracking-advice[data-mode="past"] #tracking-action { font-size: 1.35rem; }
+#tracking-request { margin-top: 8px; text-decoration: underline; }
+#hand-last-advice { border-inline-start: 2px solid var(--hair); padding-inline-start: 10px; }
 .tracking-controls, .field-label { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
 .tracking-controls input[type="checkbox"] { accent-color: #3d694a; }
 .tracking-body select, .tracking-body input:not([type="checkbox"]) { max-width: 100%; font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--hair); border-radius: 6px; padding: 5px 9px; }
