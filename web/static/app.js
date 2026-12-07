@@ -230,7 +230,8 @@ async function captureFrame(current) {
     canvas.height = Math.max(1, Math.round(h * scale));
     const ctx = canvas.getContext("2d", {alpha: false});
     ctx.drawImage(drawable, 0, 0, canvas.width, canvas.height);
-    const image = canvas.toDataURL("image/jpeg", .91);
+    const image = canvas.width * canvas.height <= 1024 * 1024
+      ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", .97);
     const thumb = document.createElement("canvas");
     const ratio = Math.min(1, 620 / Math.max(canvas.width, canvas.height));
     thumb.width = Math.max(1, Math.round(canvas.width * ratio));
@@ -255,7 +256,7 @@ async function analyze() {
   message("analysis-error");
   if (!source && !(await chooseTable())) return;
   if (job || !source) return;
-  const current = {id: crypto.randomUUID(), controller: new AbortController(), start: Date.now(), sent: false};
+  const current = {id: crypto.randomUUID(), controller: new AbortController(), start: Date.now(), sent: false, phase: "ocr"};
   const currentSource = source;
   const note = $("note").value.trim();
   job = current;
@@ -263,16 +264,28 @@ async function analyze() {
   current.timer = setInterval(renderAdvice, 500);
   renderAdvice();
   try {
-    if (!ready) await refreshStatus();
-    if (!ready) throw new Error("请在本机终端运行 codex login，登录后重试。");
-    if (current !== job) return;
     const frame = await captureFrame(currentSource);
     if (current !== job || source !== currentSource) return;
     const captured = Date.now();
     current.sent = true;
-    const data = await post("analyze", {id: current.id, image: frame.image, note}, {signal: current.controller.signal});
+    const options = {signal: current.controller.signal};
+    const reading = await post("recognize", {id: current.id, image: frame.image}, options);
     if (job !== current || source !== currentSource) return;
-    latest = {result: data.result, elapsed: data.elapsed, time: captured, thumb: frame.thumb, note};
+    latest = {result: {...reading, action: "unclear", amount: "", reason: reading.problem || "已识别牌面，尚未取得模型建议。"},
+      reading, elapsed: (Date.now() - current.start) / 1000, modelSeconds: null,
+      time: captured, thumb: frame.thumb, note};
+    if (!reading.problem) {
+      if (!ready) await refreshStatus();
+      if (job !== current) return;
+      if (!ready) throw new Error("本机 OCR 已完成。请通过 codex login 登录后重试。");
+      current.phase = "model";
+      renderAdvice();
+      const data = await post("analyze", {id: current.id, note}, options);
+      if (job !== current || source !== currentSource) return;
+      latest.result = data.result;
+      latest.modelSeconds = data.model_seconds;
+    }
+    latest.elapsed = (Date.now() - current.start) / 1000;
     history.unshift(latest);
     history.splice(12);
     if ($("note").value.trim() === note) $("note").value = "";
@@ -287,19 +300,30 @@ async function analyze() {
   }
 }
 
+function formatTimings(entry) {
+  const ocr = "本地 OCR " + entry.reading.seconds.toFixed(3) + " 秒";
+  const gpt = entry.modelSeconds == null ? (entry.reading.problem ? "GPT 未调用" : "GPT 尚无结果")
+    : "GPT " + entry.modelSeconds.toFixed(2) + " 秒";
+  return ocr + " · " + gpt + " · 总计 " + entry.elapsed.toFixed(2) + " 秒";
+}
+
 function renderAdvice() {
   const result = latest?.result;
   const seconds = job ? Math.floor((Date.now() - job.start) / 1000) : 0;
-  const action = job ? "正在分析" : result ? actionNames[result.action] : "等待分析";
-  const reason = job ? "正在读取这一帧的牌面和可选行动…" : result?.reason || "截取牌桌后，这里会显示建议和理由。";
+  const action = job ? (job.phase === "ocr" ? "正在识别" : "正在分析") : result ? actionNames[result.action] : "等待分析";
+  const reason = job ? (job.phase === "ocr" ? "Mac 正在识别手牌、公共牌和操作按钮…" : "牌面已识别，正在等 ChatGPT 根据文字给出建议。")
+    : result?.reason || "截取牌桌后，这里会显示建议和理由。";
   $("suggestion").classList.toggle("busy", Boolean(job));
   $("suggestion-label").textContent = latest ? "本帧建议 · " + clock(latest.time) : "推荐行动";
   $("action").textContent = action;
   $("reason").textContent = reason;
   $("amount").textContent = job ? seconds + "s" : result?.amount || "";
   for (const [id, key] of [["hero", "hero"], ["board", "board"], ["pot", "pot"], ["to-call", "to_call"]]) {
-    $(id).textContent = result?.[key] || "—";
+    $(id).textContent = result?.[key] || (key === "board" && result?.street === "preflop" ? "翻牌前" : "—");
   }
+  message("timings", latest ? (job ? "本地 OCR " + latest.reading.seconds.toFixed(3) + " 秒" : formatTimings(latest)) : "");
+  $("ocr-details").hidden = !latest;
+  $("ocr-text").textContent = latest ? latest.reading.text + (latest.note ? "\n玩家补充 " + latest.note : "") : "";
   $("analyze-label").textContent = job ? "分析中 · " + seconds + " 秒" : "分析当前牌局";
   $("analyze").disabled = Boolean(job);
   $("cancel").hidden = !job;
@@ -335,7 +359,7 @@ function openRecord(entry) {
   const title = actionNames[r.action] + (r.amount ? " · " + r.amount : "");
   const parts = [image, element("h3", title), element("p", r.reason),
     element("p", "手牌 " + (r.hero || "—") + "　公共牌 " + (r.board || "—")),
-    element("p", "底池 " + (r.pot || "—") + "　需跟注 " + (r.to_call || "—"))];
+    element("p", "底池 " + (r.pot || "—") + "　需跟注 " + (r.to_call || "—")), element("p", formatTimings(entry))];
   if (entry.note) parts.push(element("p", "补充信息 · " + entry.note));
   $("record-content").replaceChildren(...parts);
   $("record-title").textContent = streetNames[r.street] + " · " + clock(entry.time);

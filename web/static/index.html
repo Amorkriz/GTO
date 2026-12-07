@@ -26,7 +26,7 @@
     <div class="page-heading">
       <div>
         <h1>牌局分析台<span class="heading-suit" aria-hidden="true">♠</span></h1>
-        <p class="intro">选定牌桌，轮到你时一键截取画面并获取行动建议。</p>
+        <p class="intro">选定牌桌，轮到你时一键识别牌面，让 ChatGPT 根据牌局文字给出建议。</p>
       </div>
       <div id="shortcut-hint" class="hotkey-help" title="连接牌桌后可使用此快捷键">
         <span class="key-icon" aria-hidden="true">⌨</span><span id="shortcut-scope">快速分析</span>
@@ -86,6 +86,11 @@
             <div><dt>底池</dt><dd id="pot">—</dd></div>
             <div><dt>需跟注</dt><dd id="to-call">—</dd></div>
           </dl>
+          <p id="timings" class="timings" hidden></p>
+          <details id="ocr-details" class="notes" hidden>
+            <summary><span class="note-plus" aria-hidden="true"></span>查看识别出的牌局文字</summary>
+            <pre id="ocr-text"></pre>
+          </details>
           <details class="notes">
             <summary><span class="note-plus" aria-hidden="true"></span>补充牌局信息<span class="optional">可选</span></summary>
             <textarea id="note" maxlength="400" rows="2" aria-label="补充牌局信息" placeholder="例如：我是大盲，有效筹码 80 BB"></textarea>
@@ -108,7 +113,7 @@
         <div class="history-empty"><span class="history-line"></span><span>本次还没有分析记录</span><span class="history-line"></span></div>
       </div>
     </section>
-    <div class="session-note"><span class="icon shield" aria-hidden="true"></span>手动分析时才会将当前一帧发送给 ChatGPT。记录仅保留在本次页面中。</div>
+    <div class="session-note"><span class="icon shield" aria-hidden="true"></span>所选窗口在本机预览。按下分析时，Mac 识别当前一帧，只把牌局文字和你填写的补充信息发送给 ChatGPT。</div>
   </main>
   <dialog id="record-dialog">
     <div class="panel-heading"><h2 id="record-title">牌局记录</h2><button type="button" id="close-dialog" class="plain-btn">关闭</button></div>

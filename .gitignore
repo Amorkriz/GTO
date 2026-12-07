@@ -5,6 +5,7 @@ __pycache__/
 
 # 截图输出
 /screenshots/
+/web/.local-ocr
 
 # 日志
 *.log
