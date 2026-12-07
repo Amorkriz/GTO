@@ -8,6 +8,7 @@ import sys
 import threading
 
 from PIL import Image, ImageDraw, ImageFont
+from hand_value import describe_hand
 
 BASE = Path(__file__).resolve().parent
 STREETS = {0: "preflop", 3: "flop", 4: "turn", 5: "river"}
@@ -193,12 +194,18 @@ class TableOCR:
                     problem = "已识别跟注按钮，但金额不清楚，请重新截取。"
             if stack is None:
                 stack = labels.get("stack")
+        made_hand = describe_hand(hero, board) if street in ("flop", "turn", "river") else ""
         line = [f"街道 {STREET_LABELS.get(street, '未知')}", "手牌 " + (" ".join(hero) or "未知"),
                 "公共牌 " + (" ".join(board) or ("无" if street == "preflop" else "未知")),
-                f"底池 {pot if pot is not None else '未知'}", f"待跟注 {call if call is not None else '未知'}"]
+                f"总底池（含本轮投入） {pot if pot is not None else '未知'}", f"待跟注 {call if call is not None else '未知'}"]
+        if made_hand:
+            line.append("成牌 " + made_hand)
         if stack is not None:
             line.append(f"我的后手 {stack}")
         line.append("可选 " + (" / ".join(ACTIONS[a] for a in available if a in ACTIONS) or "未知"))
+        if not problem and pot and call:
+            total = pot + call
+            line.append(f"若本次跟注结束下注且可争全池，跟后底池 {total}，底池赔率门槛 {100 * call / total:.1f}%")
         seats = []
         for player in state.players:
             if player.seat == 0:
@@ -220,7 +227,7 @@ class TableOCR:
             text += "\n本帧可读座位 " + " | ".join(seats)
         return {"hero": " ".join(hero), "board": " ".join(board), "street": street,
                 "pot": str(pot) if pot is not None else "", "to_call": str(call) if call is not None else "",
-                "actions": available, "text": text, "problem": problem}
+                "actions": available, "made_hand": made_hand, "text": text, "problem": problem}
 
     def confirm_rank(self, roi, label):
         """An independent text reading may break a close template tie, never override a clear conflict."""

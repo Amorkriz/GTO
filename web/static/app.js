@@ -321,6 +321,9 @@ function renderAdvice() {
   for (const [id, key] of [["hero", "hero"], ["board", "board"], ["pot", "pot"], ["to-call", "to_call"]]) {
     $(id).textContent = result?.[key] || (key === "board" && result?.street === "preflop" ? "翻牌前" : "—");
   }
+  const hand = latest?.reading.made_hand || "";
+  $("made-hand").textContent = hand;
+  $("made-hand-row").hidden = !hand;
   message("timings", latest ? (job ? "本地 OCR " + latest.reading.seconds.toFixed(3) + " 秒" : formatTimings(latest)) : "");
   $("ocr-details").hidden = !latest;
   $("ocr-text").textContent = latest ? latest.reading.text + (latest.note ? "\n玩家补充 " + latest.note : "") : "";
@@ -360,6 +363,7 @@ function openRecord(entry) {
   const parts = [image, element("h3", title), element("p", r.reason),
     element("p", "手牌 " + (r.hero || "—") + "　公共牌 " + (r.board || "—")),
     element("p", "底池 " + (r.pot || "—") + "　需跟注 " + (r.to_call || "—")), element("p", formatTimings(entry))];
+  if (entry.reading.made_hand) parts.push(element("p", "本机算出的牌型 · " + entry.reading.made_hand));
   if (entry.note) parts.push(element("p", "补充信息 · " + entry.note));
   $("record-content").replaceChildren(...parts);
   $("record-title").textContent = streetNames[r.street] + " · " + clock(entry.time);
