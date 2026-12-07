@@ -97,10 +97,14 @@ class TableOCR:
         try:
             import cv2
             import numpy
+            from compact_cards import read_corner
+
             if str(folder.parent) not in sys.path:
                 sys.path.insert(0, str(folder.parent))
             package = importlib.import_module(folder.name + ".engine")
             self.cards = importlib.import_module(folder.name + ".card_matcher")
+            self.card_ink = importlib.import_module(folder.name + ".matcher_utils").card_ink
+            self.read_corner = read_corner
             self.target_size = importlib.import_module(folder.name + ".config").FRAME_SIZE
             self.cv, self.np = cv2, numpy
             engine = package.GameStateExtractor()
@@ -121,15 +125,14 @@ class TableOCR:
                 table_width = round(image.height * w / h)
                 left = (image.width - table_width) // 2
                 image = image.crop((left, 0, left + table_width, image.height))
-            if image.size != (w, h):
-                image = image.resize((w, h), Image.Resampling.LANCZOS)
-            frame = self.cv.cvtColor(self.np.asarray(image), self.cv.COLOR_RGB2BGR)
+            normalized = image if image.size == (w, h) else image.resize((w, h), Image.Resampling.LANCZOS)
+            frame = self.cv.cvtColor(self.np.asarray(normalized), self.cv.COLOR_RGB2BGR)
             # Each click is an independent frame. Never inherit a pot from a previous hand.
             self.engine.validator = type(self.engine.validator)()
             state = self.engine.extract(frame)
-            return self.describe(frame, state)
+            return self.describe(frame, state, image)
 
-    def describe(self, frame, state):
+    def describe(self, frame, state, image):
         cw, ch = self.cards.CARD_SIZE
         available = list(state.available_actions)
         me = next((p for p in state.players if p.seat == 0), None)
@@ -146,9 +149,21 @@ class TableOCR:
         if state.pot is None:
             boxes["pot"] = (137, 203, 182, 219)
         clear_table = state.screen_state.value in ("normal", "banner")
+        corners = {}
+        matcher = self.engine.card_matcher
+        if clear_table:
+            detected = self.cards.detect_table_cards(frame)
+            for i, (x, y) in enumerate(slots):
+                rect = next((b for b in detected if abs(b[0] - x) <= 4 and abs(b[1] - y) <= 8), None)
+                if rect is None:
+                    continue
+                corner = self.read_corner(frame, image, rect, self.card_ink, matcher)
+                if corner:
+                    corners[i] = corner[:2]
+                    boxes[f"card{i}"] = corner[2]
+                    paper[i] = True
         labels = read_labels(frame, boxes) if clear_table else {}
         pot = state.pot if state.pot is not None else labels.get("pot")
-        matcher = self.engine.card_matcher
         hero = []
         board = []
         if clear_table:
@@ -158,7 +173,10 @@ class TableOCR:
                     continue
                 card = matches[i][0] if i < len(matches) else None
                 label = labels.get(f"card{i}")
-                if label and (card is None or label != card.rank):
+                if i in corners:
+                    rank, value = corners[i]
+                    value = value if label == rank else "?"
+                elif label and (card is None or label != card.rank):
                     value = self.confirm_rank(frame[y:y + ch, x:x + cw], label)
                 else:
                     value = str(card) if card else "?"

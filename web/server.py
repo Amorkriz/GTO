@@ -58,6 +58,42 @@ def valid_id(value):
         return False
 
 
+def mirror_frame():
+    """Capture only Apple's visible iPhone Mirroring window, using its macOS window ID."""
+    try:
+        import Quartz as q
+        from AppKit import NSRunningApplication
+        from Foundation import NSMutableData
+    except ImportError:
+        raise DeskError(503, "此 Mac 需要 PyObjC Quartz 才能读取镜像。") from None
+    if not q.CGPreflightScreenCaptureAccess():
+        raise DeskError(403, "macOS 尚未授权工作台读取镜像窗口。")
+    apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.apple.ScreenContinuity")
+    pids = {app.processIdentifier() for app in apps}
+    windows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID)
+    candidates = []
+    for window in windows or ():
+        if window.get(q.kCGWindowOwnerPID) not in pids or window.get(q.kCGWindowLayer) != 0:
+            continue
+        bounds = window[q.kCGWindowBounds]
+        width, height = bounds["Width"], bounds["Height"]
+        if min(width, height) > 100:
+            candidates.append((width * height, window[q.kCGWindowNumber]))
+    if not candidates:
+        raise DeskError(409, "未找到可见的 iPhone 镜像窗口，请先在 Mac 上打开镜像。")
+    _, window_id = max(candidates)
+    frame = q.CGWindowListCreateImage(q.CGRectNull, q.kCGWindowListOptionIncludingWindow,
+                                      window_id, q.kCGWindowImageBoundsIgnoreFraming)
+    if frame is None:
+        raise DeskError(409, "镜像还没有传回画面，请检查窗口是否已连接。")
+    data = NSMutableData.data()
+    destination = q.CGImageDestinationCreateWithData(data, "public.png", 1, None)
+    q.CGImageDestinationAddImage(destination, frame, None)
+    if not q.CGImageDestinationFinalize(destination):
+        raise DeskError(502, "无法读取这一帧镜像画面，请重试。")
+    return {"image": "data:image/png;base64," + base64.b64encode(bytes(data)).decode("ascii")}
+
+
 def read_frame(data):
     if not isinstance(data, str) or not data.startswith("data:image/") or ";base64," not in data:
         raise DeskError(400, "请选择一张牌桌截图。")
@@ -324,7 +360,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/api/status":
             return self.json(200, {"app": "gto-desk", "ready": self.server.analyzer.ready(), "token": self.server.token,
-                                   "globalShortcut": bool(self.server.shortcuts.binary)})
+                                   "globalShortcut": bool(self.server.shortcuts.binary),
+                                   "nativeMirror": sys.platform == "darwin"})
         if url.path == "/api/events":
             tab = parse_qs(url.query).get("tab", [""])[0]
             if not valid_id(tab):
@@ -368,6 +405,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError()
+            if self.path == "/api/mirror-frame":
+                return self.json(200, mirror_frame())
             if self.path == "/api/shortcut" and valid_id(body.get("tab")):
                 if body.get("active") is True:
                     return self.json(200, {"global": self.server.shortcuts.arm(body["tab"])})

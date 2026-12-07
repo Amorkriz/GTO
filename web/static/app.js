@@ -37,6 +37,7 @@ async function refreshStatus() {
     const status = await response.json();
     token = status.token;
     ready = status.ready;
+    $("mirror").hidden = !status.nativeMirror;
     $("service-text").textContent = ready ? "ChatGPT 已连接" : "Codex 需要登录";
   } catch {
     ready = false;
@@ -102,12 +103,13 @@ function sourceView() {
   const live = source?.kind === "live";
   $("empty-preview").hidden = Boolean(source);
   $("live").hidden = !live;
-  $("still").hidden = source?.kind !== "image";
+  $("still").hidden = !source?.image;
   $("active-tools").hidden = !source;
   $("image-types").hidden = Boolean(source);
   $("media-caption").hidden = !source;
   $("source-state").classList.toggle("live", Boolean(source));
-  $("source-state-text").textContent = live ? (source.track.muted ? "共享已暂停" : "实时画面") : source ? "已导入" : "未连接";
+  $("source-state-text").textContent = live ? (source.track.muted ? "共享已暂停" : "实时画面") :
+    source?.kind === "mirror" ? "镜像已连接 · 按需取帧" : source ? "已导入" : "未连接";
   $("source-label").textContent = source?.name || "";
   const w = live ? $("live").videoWidth : source?.image.naturalWidth;
   const h = live ? $("live").videoHeight : source?.image.naturalHeight;
@@ -124,7 +126,7 @@ function installSource(next) {
   message("source-error");
   message("analysis-error");
   if (source?.kind === "live") $("live").srcObject = source.stream;
-  if (source?.kind === "image") $("still").src = source.url;
+  if (source?.image) $("still").src = source.image.src;
   sourceView();
   renderAdvice();
   armShortcut();
@@ -164,7 +166,7 @@ async function chooseTable() {
     else stream?.getTracks().forEach((t) => t.stop());
     message("source-error", err.name === "NotAllowedError"
       ? "未取得共享画面。可以重新选择牌桌；若系统阻止共享，请检查浏览器的屏幕录制权限。"
-      : "无法打开共享画面。请在 Chrome 中选择一个标签页或窗口，或直接导入截图。");
+      : "无法打开共享选择器。可以点「连接 iPhone 镜像」，或在 Chrome 中重新选择牌桌标签页。");
     return false;
   } finally { choosing = false; }
 }
@@ -202,10 +204,36 @@ async function pasteImage() {
   }
 }
 
-async function captureFrame(current) {
+async function readMirrorImage(options) {
+  const data = await post("mirror-frame", {}, options);
+  const image = new Image();
+  image.src = data.image;
+  await image.decode();
+  return image;
+}
+
+async function connectMirror() {
+  if (choosing) return;
+  choosing = true;
+  const revision = ++selection;
+  try {
+    const image = await readMirrorImage();
+    if (selection === revision) installSource({kind: "mirror", image, name: "iPhone 镜像"});
+  } catch (err) {
+    if (selection === revision) message("source-error", err.message);
+  } finally { choosing = false; }
+}
+
+async function captureFrame(current, signal) {
   let bitmap;
   let drawable;
-  if (current.kind === "image") drawable = current.image;
+  if (current.kind === "mirror") {
+    drawable = await readMirrorImage({signal});
+    if (source !== current || signal.aborted) throw new DOMException("分析已取消", "AbortError");
+    current.image = drawable;
+    $("still").src = drawable.src;
+    sourceView();
+  } else if (current.kind === "image") drawable = current.image;
   else {
     if (current.track.readyState !== "live" || current.track.muted) throw new Error("牌桌共享已暂停，请恢复共享后再试。");
     if (window.ImageCapture) {
@@ -264,7 +292,7 @@ async function analyze() {
   current.timer = setInterval(renderAdvice, 500);
   renderAdvice();
   try {
-    const frame = await captureFrame(currentSource);
+    const frame = await captureFrame(currentSource, current.controller.signal);
     if (current !== job || source !== currentSource) return;
     const captured = Date.now();
     current.sent = true;
@@ -405,6 +433,7 @@ async function toggleMini() {
 }
 
 $("connect").addEventListener("click", chooseTable);
+$("mirror").addEventListener("click", connectMirror);
 $("replace").addEventListener("click", chooseTable);
 $("disconnect").addEventListener("click", () => { ++selection; installSource(null); });
 $("live").addEventListener("resize", sourceView);

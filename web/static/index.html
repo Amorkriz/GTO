@@ -50,11 +50,12 @@
             </div>
           </div>
           <video id="live" autoplay playsinline muted hidden aria-label="实时牌桌预览"></video>
-          <img id="still" alt="已导入的牌局截图" hidden>
+          <img id="still" alt="当前牌桌截图" hidden>
           <div class="media-caption" id="media-caption" hidden><span id="source-label"></span><span id="source-size"></span></div>
         </div>
         <div class="source-tools">
           <div class="tool-group">
+            <button id="mirror" type="button" class="plain-btn" hidden><span class="icon monitor" aria-hidden="true"></span>连接 iPhone 镜像</button>
             <button id="import" type="button" class="plain-btn"><span class="icon picture" aria-hidden="true"></span>导入截图</button>
             <span class="separator" aria-hidden="true"></span>
             <button id="paste" type="button" class="plain-btn"><span class="icon clipboard" aria-hidden="true"></span>粘贴</button>
