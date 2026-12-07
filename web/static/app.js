@@ -1,3 +1,5 @@
+import {createTracking} from "./tracking.js";
+
 const $ = (id) => document.getElementById(id);
 const actionNames = {fold: "弃牌", check: "过牌", call: "跟注", bet: "下注", raise: "加注", all_in: "全下", unclear: "信息不足"};
 const streetNames = {preflop: "翻牌前", flop: "翻牌圈", turn: "转牌圈", river: "河牌圈", unknown: "街道未知"};
@@ -13,6 +15,9 @@ let latest = null;
 let mini = null;
 let shortcutActive = false;
 let events;
+let liveState = null;
+let attachInitial = true;
+let recordedDecision = "";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -109,15 +114,16 @@ function sourceView() {
   $("media-caption").hidden = !source;
   $("source-state").classList.toggle("live", Boolean(source));
   $("source-state-text").textContent = live ? (source.track.muted ? "共享已暂停" : "实时画面") :
-    source?.kind === "mirror" ? "镜像已连接 · 按需取帧" : source ? "已导入" : "未连接";
+    source?.kind === "mirror" ? (liveState ? "镜像已连接 · 持续采集" : "镜像已连接") : source ? "已导入" : "未连接";
   $("source-label").textContent = source?.name || "";
-  const w = live ? $("live").videoWidth : source?.image.naturalWidth;
-  const h = live ? $("live").videoHeight : source?.image.naturalHeight;
+  const w = live ? $("live").videoWidth : source?.kind === "mirror" && liveState?.size ? liveState.size[0] : source?.image.naturalWidth;
+  const h = live ? $("live").videoHeight : source?.kind === "mirror" && liveState?.size ? liveState.size[1] : source?.image.naturalHeight;
   $("source-size").textContent = w && h ? w + " × " + h : "";
   shortcutHint();
 }
 
 function installSource(next) {
+  const previous = source;
   cancelAnalysis();
   stopSource();
   source = next;
@@ -130,6 +136,7 @@ function installSource(next) {
   sourceView();
   renderAdvice();
   armShortcut();
+  tracking.change(previous, next);
 }
 
 async function chooseTable() {
@@ -282,6 +289,11 @@ function cancelAnalysis() {
 async function analyze() {
   if (job || choosing) return;
   message("analysis-error");
+  if (liveState && source?.kind !== "image") {
+    try { await tracking.advice($("note").value.trim()); }
+    catch (err) { message("analysis-error", err.message); }
+    return;
+  }
   if (!source && !(await chooseTable())) return;
   if (job || !source) return;
   const current = {id: crypto.randomUUID(), controller: new AbortController(), start: Date.now(), sent: false, phase: "ocr"};
@@ -336,27 +348,34 @@ function formatTimings(entry) {
 }
 
 function renderAdvice() {
-  const result = latest?.result;
+  const live = source?.kind !== "image" && liveState;
+  const turn = live?.decision;
+  const busy = ["queued","thinking"].includes(turn?.phase);
+  const result = live ? (turn?.result || turn?.reading || live.hand) : latest?.result;
   const seconds = job ? Math.floor((Date.now() - job.start) / 1000) : 0;
-  const action = job ? (job.phase === "ocr" ? "正在识别" : "正在分析") : result ? actionNames[result.action] : "等待分析";
-  const reason = job ? (job.phase === "ocr" ? "Mac 正在识别手牌、公共牌和操作按钮…" : "牌面已识别，正在等 ChatGPT 根据文字给出建议。")
+  const action = live ? (busy ? "正在分析" : turn?.result ? actionNames[turn.result.action] : turn ? "轮到你行动" : "跟踪牌局中")
+    : job ? (job.phase === "ocr" ? "正在识别" : "正在分析") : result ? actionNames[result.action] : "等待分析";
+  const reason = live ? (turn?.result?.reason || turn?.error || (busy ? "正在结合本手行动和对手历史分析。" : turn ? "已确认行动按钮，可以请求建议。" : "等待轮到你行动。"))
+    : job ? (job.phase === "ocr" ? "Mac 正在识别手牌、公共牌和操作按钮…" : "牌面已识别，正在等 ChatGPT 根据文字给出建议。")
     : result?.reason || "截取牌桌后，这里会显示建议和理由。";
-  $("suggestion").classList.toggle("busy", Boolean(job));
-  $("suggestion-label").textContent = latest ? "本帧建议 · " + clock(latest.time) : "推荐行动";
+  $("suggestion").classList.toggle("busy", Boolean(job) || busy);
+  $("suggestion-label").textContent = live ? (turn ? "本次决策 · "+clock(turn.time*1000) : "当前牌局") : latest ? "本帧建议 · " + clock(latest.time) : "推荐行动";
   $("action").textContent = action;
   $("reason").textContent = reason;
   $("amount").textContent = job ? seconds + "s" : result?.amount || "";
   for (const [id, key] of [["hero", "hero"], ["board", "board"], ["pot", "pot"], ["to-call", "to_call"]]) {
     $(id).textContent = result?.[key] || (key === "board" && result?.street === "preflop" ? "翻牌前" : "—");
   }
-  const hand = latest?.reading.made_hand || "";
+  const hand = (live ? turn?.reading.made_hand : latest?.reading.made_hand) || "";
   $("made-hand").textContent = hand;
   $("made-hand-row").hidden = !hand;
-  message("timings", latest ? (job ? "本地 OCR " + latest.reading.seconds.toFixed(3) + " 秒" : formatTimings(latest)) : "");
-  $("ocr-details").hidden = !latest;
-  $("ocr-text").textContent = latest ? latest.reading.text + (latest.note ? "\n玩家补充 " + latest.note : "") : "";
-  $("analyze-label").textContent = job ? "分析中 · " + seconds + " 秒" : "分析当前牌局";
-  $("analyze").disabled = Boolean(job);
+  message("timings", live ? (turn?.model_seconds != null ? "ChatGPT "+turn.model_seconds.toFixed(2)+" 秒" : "")
+    : latest ? (job ? "本地 OCR " + latest.reading.seconds.toFixed(3) + " 秒" : formatTimings(latest)) : "");
+  $("ocr-details").hidden = live ? !turn : !latest;
+  $("ocr-text").textContent = live ? (turn?.reading.text || "") : latest ? latest.reading.text + (latest.note ? "\n玩家补充 " + latest.note : "") : "";
+  $("analyze-label").textContent = live ? (busy ? "正在分析" : !turn ? "等待行动时机" : turn.result ? "已分析当前决策" : "分析当前决策")
+    : job ? "分析中 · " + seconds + " 秒" : "分析当前牌局";
+  $("analyze").disabled = Boolean(job) || Boolean(live && (!turn || busy || turn.result));
   $("cancel").hidden = !job;
   updateMini();
 }
@@ -385,7 +404,8 @@ function renderHistory() {
 
 function openRecord(entry) {
   const image = element("img");
-  image.src = entry.thumb; image.alt = "本次分析使用的牌桌截图";
+  if (entry.thumb) { image.src = entry.thumb; image.alt = "本次分析使用的牌桌截图"; }
+  else image.hidden = true;
   const r = entry.result;
   const title = actionNames[r.action] + (r.amount ? " · " + r.amount : "");
   const parts = [image, element("h3", title), element("p", r.reason),
@@ -405,7 +425,7 @@ function updateMini() {
   doc.getElementById("mini-time").textContent = latest ? clock(latest.time) : "";
   doc.getElementById("mini-action").textContent = $("action").textContent + " " + $("amount").textContent;
   doc.getElementById("mini-reason").textContent = $("analysis-error").textContent || $("reason").textContent;
-  doc.getElementById("mini-run").disabled = Boolean(job) || !source;
+  doc.getElementById("mini-run").disabled = $("analyze").disabled || !source;
   doc.getElementById("mini-run").textContent = $("analyze-label").textContent;
 }
 
@@ -431,6 +451,33 @@ async function toggleMini() {
     updateMini();
   } catch { message("analysis-error", "此处无法打开悬浮窗，请在 Chrome 中打开工作台后重试。"); }
 }
+
+const tracking = createTracking({post, owner:tabId, getToken:() => token, source:() => source,
+  fallbackFrame:async item => (await captureFrame(item, new AbortController().signal)).image,
+  onState(state) {
+    liveState = state;
+    if (attachInitial && !source && state?.source === "mirror") {
+      source = {kind:"mirror", name:"iPhone 镜像", image:new Image()};
+      armShortcut();
+    }
+    attachInitial = false;
+    if (source?.kind === "mirror" && state?.source === "mirror" && state.preview &&
+        $("still").getAttribute("src") !== state.preview) {
+      source.image.onload = sourceView;
+      source.image.src = state.preview;
+      $("still").src = state.preview;
+    }
+    const turn = state?.decision;
+    if (turn?.phase === "done" && turn.id !== recordedDecision) {
+      recordedDecision = turn.id;
+      history.unshift({result:turn.result, reading:turn.reading, time:turn.time*1000,
+        modelSeconds:turn.model_seconds, elapsed:turn.reading.seconds+turn.model_seconds, thumb:"", note:turn.note});
+      history.splice(12);
+      renderHistory();
+    }
+    sourceView();
+    renderAdvice();
+  }});
 
 $("connect").addEventListener("click", chooseTable);
 $("mirror").addEventListener("click", connectMirror);
@@ -466,7 +513,7 @@ document.addEventListener("keydown", (event) => {
 });
 function updateNav() {
   for (const link of document.querySelectorAll(".nav-link")) {
-    const active = link.hash === (location.hash === "#history" ? "#history" : "#workspace");
+    const active = link.hash === (location.hash || "#workspace");
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "location"); else link.removeAttribute("aria-current");
   }
@@ -475,8 +522,8 @@ window.addEventListener("hashchange", updateNav);
 window.addEventListener("focus", refreshStatus);
 window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
 window.addEventListener("pagehide", () => {
-  cancelAnalysis(); stopSource(); mini?.close(); events?.close();
+  tracking.leave(); cancelAnalysis(); stopSource(); mini?.close(); events?.close();
   if (source && token) post("shortcut", {tab: tabId, active: false}, {keepalive: true}).catch(() => {});
 });
 updateNav();
-refreshStatus().then(connectEvents);
+refreshStatus().then(() => { connectEvents(); tracking.poll(); });

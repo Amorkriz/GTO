@@ -115,6 +115,9 @@ class TableOCR:
             raise OcrUnavailable("本地 OCR 依赖或模板未就绪，请检查 OpenCV 和 scan/ocr/templates。") from error
 
     def read(self, image):
+        return self.inspect(image)[0]
+
+    def inspect(self, image, continuous=False):
         with self.lock:
             if self.engine is None:
                 self.load()
@@ -130,7 +133,60 @@ class TableOCR:
             # Each click is an independent frame. Never inherit a pot from a previous hand.
             self.engine.validator = type(self.engine.validator)()
             state = self.engine.extract(frame)
-            return self.describe(frame, state, image)
+            reading = self.describe(frame, state, image)
+            identities = {}
+            if continuous:
+                from seat_names import SeatNames
+                package = self.cards.__package__
+                if not hasattr(self, "names"):
+                    self.names = SeatNames(importlib.import_module(package + ".config").REGIONS["players"])
+                tag_actions = {}
+                if state.screen_state.value in ("normal", "banner"):
+                    if self.corner_layout:
+                        self.align_seat_readings(frame, state)
+                    identities, tag_actions = self.names.read(image, state.players)
+                # Feed the same Vision-checked cards that the user sees to the existing tracker.
+                Card = importlib.import_module(package + ".models").Card
+                suits = {"♥": "h", "♦": "d", "♠": "s", "♣": "c"}
+                def cards(value):
+                    tokens = value.split()
+                    if any(t[-1] not in suits for t in tokens):
+                        return []
+                    return [Card(t[:-1], suits[t[-1]]) for t in tokens]
+                state.hero_cards = cards(reading["hero"])
+                state.community_cards = cards(reading["board"])
+                state.pot = int(reading["pot"]) if reading["pot"].isdigit() else None
+                for player in state.players:
+                    # The existing matcher calibrates fold separately from colored action badges.
+                    # The temporal tracker still requires the label on two sampled frames.
+                    threshold = .64 if player.action == "fold" else .78
+                    if state.confidence.get(f"seat{player.seat}_action", 0) < threshold:
+                        player.action = tag_actions.get(player.seat)
+                reading["text"] = reading["text"].split("\n本帧可读座位", 1)[0] + self.seat_text(state.players)
+            return reading, state, identities
+
+    def align_seat_readings(self, frame, state):
+        # In the compact-index skin the eight opponent labels sit about 5–6 px above
+        # the original ROIs. Use the original calibrated matchers at both alignments.
+        shifted = self.np.empty_like(frame)
+        shifted[:6] = frame[:1]
+        shifted[6:] = frame[:-6]
+        readers = {"action":self.engine.action_matcher.recognize_player_action,
+                   "chips":self.engine.digit_matcher.recognize_player_chips,
+                   "bet":self.engine.digit_matcher.recognize_player_bet}
+        for player in state.players:
+            if not player.seat:
+                continue
+            for field, reader in readers.items():
+                key = f"seat{player.seat}_{field}"
+                old = getattr(player, field)
+                if old is not None and state.confidence.get(key,0) >= .88:
+                    continue
+                value, score = reader(shifted, player.seat)
+                floor = (.67 if value == "fold" else .80) if field == "action" else .86
+                if value is not None and score >= floor and (old is None or value == old or score > state.confidence.get(key,0)+.06):
+                    setattr(player, field, value)
+                    state.confidence[key] = score
 
     def describe(self, frame, state, image):
         cw, ch = self.cards.CARD_SIZE
@@ -163,6 +219,7 @@ class TableOCR:
                     boxes[f"card{i}"] = corner[2]
                     paper[i] = True
         labels = read_labels(frame, boxes) if clear_table else {}
+        self.corner_layout = len(corners) >= 2
         pot = state.pot if state.pot is not None else labels.get("pot")
         hero = []
         board = []
@@ -224,8 +281,15 @@ class TableOCR:
         if not problem and pot and call:
             total = pot + call
             line.append(f"若本次跟注结束下注且可争全池，跟后底池 {total}，底池赔率门槛 {100 * call / total:.1f}%")
+        text = "，".join(line) + self.seat_text(state.players)
+        return {"hero": " ".join(hero), "board": " ".join(board), "street": street,
+                "pot": str(pot) if pot is not None else "", "to_call": str(call) if call is not None else "",
+                "actions": available, "made_hand": made_hand, "text": text, "problem": problem}
+
+    @staticmethod
+    def seat_text(players):
         seats = []
-        for player in state.players:
+        for player in players:
             if player.seat == 0:
                 continue
             if player.action == "fold":
@@ -240,12 +304,7 @@ class TableOCR:
                 values.append(ACTIONS[player.action])
             if values:
                 seats.append(f"{player.seat}号 " + " ".join(values))
-        text = "，".join(line)
-        if seats:
-            text += "\n本帧可读座位 " + " | ".join(seats)
-        return {"hero": " ".join(hero), "board": " ".join(board), "street": street,
-                "pot": str(pot) if pot is not None else "", "to_call": str(call) if call is not None else "",
-                "actions": available, "made_hand": made_hand, "text": text, "problem": problem}
+        return "\n本帧可读座位 " + " | ".join(seats) if seats else ""
 
     def confirm_rank(self, roi, label):
         """An independent text reading may break a close template tie, never override a clear conflict."""

@@ -17,6 +17,8 @@
       </a>
       <nav class="nav" aria-label="工作区">
         <a href="#workspace" class="nav-link active" aria-current="location">工作台</a>
+        <a href="#tracking" class="nav-link">牌局跟踪</a>
+        <a href="#opponents" class="nav-link">对手档案</a>
         <a href="#history" class="nav-link">分析记录</a>
       </nav>
       <div id="service" class="service" role="status"><span class="dot"></span><span id="service-text">正在连接 ChatGPT</span></div>
@@ -26,7 +28,7 @@
     <div class="page-heading">
       <div>
         <h1>牌局分析台<span class="heading-suit" aria-hidden="true">♠</span></h1>
-        <p class="intro">选定牌桌，轮到你时一键识别牌面，让 ChatGPT 根据牌局文字给出建议。</p>
+        <p class="intro">连接牌桌后持续识别行动，轮到你时自动显示建议。</p>
       </div>
       <div id="shortcut-hint" class="hotkey-help" title="连接牌桌后可使用此快捷键">
         <span class="key-icon" aria-hidden="true">⌨</span><span id="shortcut-scope">快速分析</span>
@@ -106,6 +108,41 @@
       </section>
     </div>
 
+    <section class="panel history-panel" id="tracking" aria-labelledby="tracking-title">
+      <div class="panel-heading"><h2 id="tracking-title">牌局跟踪</h2><span class="state-tag" id="tracking-state">等待牌桌</span></div>
+      <div class="tracking-body">
+        <div class="tracking-controls">
+          <button type="button" class="float-btn" id="tracking-toggle" disabled>开始采集</button>
+          <label><input type="checkbox" id="auto-advice" checked> 轮到我时自动分析</label>
+          <span id="frame-counts">已采集 0 帧</span>
+        </div>
+        <p id="tracking-error" class="inline-error" role="status" hidden></p>
+        <label class="field-label">查看牌局 <select id="hand-picker"><option value="">当前手牌</option></select></label>
+        <p id="hand-summary">连接 iPhone 镜像或共享牌桌标签页后开始采集。</p>
+        <div id="hand-timeline" class="street-timeline"></div>
+        <details id="hand-amounts" hidden><summary>底池、投入和后手变化</summary><div id="amount-history"></div></details>
+      </div>
+    </section>
+    <section class="panel history-panel" id="opponents" aria-labelledby="opponent-title">
+      <div class="panel-heading"><h2 id="opponent-title">对手档案</h2><span class="count" id="opponent-count">0</span></div>
+      <div class="tracking-body">
+        <p id="seat-roster">尚未确认本手对手。</p>
+        <label class="field-label">本机档案 <select id="opponent-picker"><option value="">选择对手</option></select></label>
+        <div id="opponent-stats">识别到清晰昵称后开始累计可见行动。确认 WPK ID 后可跨桌合并。</div>
+        <form id="bind-account" class="tracking-controls" hidden>
+          <label>确认 WPK ID <input id="account-id" maxlength="48" autocomplete="off" required></label>
+          <button type="submit" class="float-btn">绑定此账号</button>
+        </form>
+        <details id="seat-binding"><summary>为所选手牌的座位补录账号 ID</summary>
+          <form id="bind-seat" class="tracking-controls"><span id="binding-target"></span>
+            <label>对手座位 <select id="binding-seat"></select></label>
+            <label>WPK ID <input id="seat-account-id" maxlength="48" autocomplete="off" required></label>
+            <button type="submit" class="float-btn">确认本手身份</button>
+          </form>
+        </details>
+        <p id="profile-error" role="status" class="inline-error" hidden></p>
+      </div>
+    </section>
     <section class="panel history-panel" id="history" aria-labelledby="history-title">
       <div class="panel-heading">
         <div class="section-title"><span class="icon clock" aria-hidden="true"></span><h2 id="history-title">本次分析记录</h2><span id="count" class="count">0</span></div>
@@ -115,7 +152,7 @@
         <div class="history-empty"><span class="history-line"></span><span>本次还没有分析记录</span><span class="history-line"></span></div>
       </div>
     </section>
-    <div class="session-note"><span class="icon shield" aria-hidden="true"></span>所选窗口在本机预览。按下分析时，Mac 识别当前一帧，只把牌局文字和你填写的补充信息发送给 ChatGPT。</div>
+    <div class="session-note"><span class="icon shield" aria-hidden="true"></span>连续画面在 Mac 上去重和识别。ChatGPT 收到牌面、行动经过及按座位汇总的对手统计。</div>
   </main>
   <dialog id="record-dialog">
     <div class="panel-heading"><h2 id="record-title">牌局记录</h2><button type="button" id="close-dialog" class="plain-btn">关闭</button></div>
